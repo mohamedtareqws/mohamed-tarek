@@ -106,22 +106,43 @@ jobs:
             BUILD_FILE="$GROOVY_FILE"
           fi
 
+          # Every change PreviewX makes to the project is recorded here and shown to the user.
+          # The checkout is throwaway, but a person still deserves to know what was touched.
+          ADJUSTMENTS="previewx-adjustments.txt"
+          : > "$ADJUSTMENTS"
+
+          # An old project without a wrapper is built with the runner's Gradle, which no longer
+          # knows jcenter(). Point it at Maven Central in this throwaway checkout only.
+          if [[ ! -f ./gradlew ]]; then
+            for repo_file in build.gradle build.gradle.kts settings.gradle settings.gradle.kts; do
+              if [[ -f "$repo_file" ]] && grep -q "jcenter()" "$repo_file"; then
+                sed -i 's/jcenter()/mavenCentral()/g' "$repo_file"
+                echo "Replaced jcenter() with mavenCentral() in $repo_file (this project has no Gradle wrapper)" >> "$ADJUSTMENTS"
+              fi
+            done
+          fi
+
           # Robolectric and the Android test core are what the renderer needs. Add only what
           # is missing, and only in this throwaway checkout.
           NEEDS_TEST_DEPS=0
           grep -q "robolectric" "$BUILD_FILE" 2>/dev/null || NEEDS_TEST_DEPS=1
           grep -q "androidx.test:core" "$BUILD_FILE" 2>/dev/null || grep -q "libs.androidx.core" "$BUILD_FILE" 2>/dev/null || NEEDS_TEST_DEPS=1
           if [[ "$NEEDS_TEST_DEPS" -eq 1 ]]; then
+            echo "Added Robolectric and androidx.test:core test dependencies to $BUILD_FILE" >> "$ADJUSTMENTS"
             if [[ "$BUILD_FILE" == *.kts ]]; then
               printf '\n// Added by PreviewX for screenshot rendering\ndependencies {\n    testImplementation("org.robolectric:robolectric:4.16.1")\n    testImplementation("androidx.test:core:1.6.1")\n    testImplementation("junit:junit:4.13.2")\n}\n' >> "$BUILD_FILE"
             else
               printf '\n// Added by PreviewX for screenshot rendering\ndependencies {\n    testImplementation "org.robolectric:robolectric:4.16.1"\n    testImplementation "androidx.test:core:1.6.1"\n    testImplementation "junit:junit:4.13.2"\n}\n' >> "$BUILD_FILE"
             fi
           fi
-          grep -q "includeAndroidResources" "$BUILD_FILE" 2>/dev/null || printf '\n// Added by PreviewX: Robolectric needs merged resources\nandroid { testOptions { unitTests.isIncludeAndroidResources = true } }\n' >> "$BUILD_FILE"
+          if ! grep -q "includeAndroidResources" "$BUILD_FILE" 2>/dev/null; then
+            printf '\n// Added by PreviewX: Robolectric needs merged resources\nandroid { testOptions { unitTests.isIncludeAndroidResources = true } }\n' >> "$BUILD_FILE"
+            echo "Turned on includeAndroidResources for unit tests in $BUILD_FILE" >> "$ADJUSTMENTS"
+          fi
 
           mkdir -p "${APP_MODULE}/src/test/java/previewx"
           echo "cGFja2FnZSBwcmV2aWV3eAoKaW1wb3J0IGFuZHJvaWQuYXBwLkFjdGl2aXR5CmltcG9ydCBhbmRyb2lkLmNvbnRlbnQuQ29udGV4dAppbXBvcnQgYW5kcm9pZC5ncmFwaGljcy5CaXRtYXAKaW1wb3J0IGFuZHJvaWQuZ3JhcGhpY3MuQ2FudmFzCmltcG9ydCBhbmRyb2lkLm9zLkxvb3BlcgppbXBvcnQgYW5kcm9pZC52aWV3LlZpZXcKaW1wb3J0IGFuZHJvaWR4LnRlc3QuY29yZS5hcHAuQWN0aXZpdHlTY2VuYXJpbwppbXBvcnQgYW5kcm9pZHgudGVzdC5jb3JlLmFwcC5BcHBsaWNhdGlvblByb3ZpZGVyCmltcG9ydCBvcmcuanVuaXQuVGVzdAppbXBvcnQgb3JnLmp1bml0LnJ1bm5lci5SdW5XaXRoCmltcG9ydCBvcmcucm9ib2xlY3RyaWMuUm9ib2xlY3RyaWNUZXN0UnVubmVyCmltcG9ydCBvcmcucm9ib2xlY3RyaWMuU2hhZG93cwppbXBvcnQgb3JnLnJvYm9sZWN0cmljLmFubm90YXRpb24uQ29uZmlnCmltcG9ydCBvcmcucm9ib2xlY3RyaWMuYW5ub3RhdGlvbi5HcmFwaGljc01vZGUKaW1wb3J0IGphdmEuaW8uRmlsZQoKLyoqCiAqIEdlbmVyYXRlZCBieSBQcmV2aWV3WC4gUmVuZGVycyB0aGUgYXBwJ3Mgb3duIGxhdW5jaCBzY3JlZW4gYXQgcGhvbmUgYW5kIHRhYmxldCBzaXplcyBpbgogKiBsaWdodCBhbmQgZGFyaywgdXNpbmcgdGhlIHByb2plY3QncyByZWFsIHRoZW1lLCBhbmQgd3JpdGVzIFBOR3MgdG8gYnVpbGQvcHJldmlld3gtc2hvdHMuCiAqIEl0IG5ldmVyIG1vZGlmaWVzIHRoZSBwcm9qZWN0J3Mgc291cmNlIG9yIHJlc291cmNlcy4KICovCkBSdW5XaXRoKFJvYm9sZWN0cmljVGVzdFJ1bm5lcjo6Y2xhc3MpCkBHcmFwaGljc01vZGUoR3JhcGhpY3NNb2RlLk1vZGUuTkFUSVZFKQpjbGFzcyBQcmV2aWV3WFNjcmVlbkNhcHR1cmVUZXN0IHsKCiAgICBwcml2YXRlIHZhbCBTRVRUTEVfVElNRU9VVF9NUyA9IDE1XzAwMEwKICAgIHByaXZhdGUgdmFsIFNUQUJMRV9TQU1QTEVTID0gMwoKICAgIEBUZXN0CiAgICBAQ29uZmlnKHNkayA9IFszNF0sIHF1YWxpZmllcnMgPSAidzQxMWRwLWg4OTFkcC14eGhkcGkiKQogICAgZnVuIGxpZ2h0UGhvbmUoKSA9IGNhcHR1cmUoImxpZ2h0X3Bob25lIikKCiAgICBAVGVzdAogICAgQENvbmZpZyhzZGsgPSBbMzRdLCBxdWFsaWZpZXJzID0gInc0MTFkcC1oODkxZHAtbmlnaHQteHhoZHBpIikKICAgIGZ1biBkYXJrUGhvbmUoKSA9IGNhcHR1cmUoImRhcmtfcGhvbmUiKQoKICAgIEBUZXN0CiAgICBAQ29uZmlnKHNkayA9IFszNF0sIHF1YWxpZmllcnMgPSAidzgwMGRwLWgxMjgwZHAteGhkcGkiKQogICAgZnVuIGxpZ2h0VGFibGV0KCkgPSBjYXB0dXJlKCJsaWdodF90YWJsZXQiKQoKICAgIEBUZXN0CiAgICBAQ29uZmlnKHNkayA9IFszNF0sIHF1YWxpZmllcnMgPSAidzgwMGRwLWgxMjgwZHAtbmlnaHQteGhkcGkiKQogICAgZnVuIGRhcmtUYWJsZXQoKSA9IGNhcHR1cmUoImRhcmtfdGFibGV0IikKCiAgICAvKiogQSBjaGVhcCBmaW5nZXJwcmludCBvZiB0aGUgY3VycmVudCBmcmFtZSwgZHJhd24gc21hbGwgc28gcG9sbGluZyBzdGF5cyBjaGVhcC4gKi8KICAgIHByaXZhdGUgZnVuIHByb2JlU2lnbmF0dXJlKGFjdGl2aXR5OiBBY3Rpdml0eSk6IEludCB7CiAgICAgICAgdmFsIGRlY29yID0gYWN0aXZpdHkud2luZG93LmRlY29yVmlldwogICAgICAgIGlmIChkZWNvci53aWR0aCA8PSAwIHx8IGRlY29yLmhlaWdodCA8PSAwKSByZXR1cm4gNwogICAgICAgIHZhbCBzY2FsZSA9IDAuMDVmCiAgICAgICAgdmFsIHByb2JlID0gQml0bWFwLmNyZWF0ZUJpdG1hcCgKICAgICAgICAgICAgKGRlY29yLndpZHRoICogc2NhbGUpLnRvSW50KCkuY29lcmNlQXRMZWFzdCgxKSwKICAgICAgICAgICAgKGRlY29yLmhlaWdodCAqIHNjYWxlKS50b0ludCgpLmNvZXJjZUF0TGVhc3QoMSksCiAgICAgICAgICAgIEJpdG1hcC5Db25maWcuQVJHQl84ODg4LAogICAgICAgICkKICAgICAgICB2YWwgY2FudmFzID0gQ2FudmFzKHByb2JlKQogICAgICAgIGNhbnZhcy5zY2FsZShzY2FsZSwgc2NhbGUpCiAgICAgICAgZGVjb3IuZHJhdyhjYW52YXMpCiAgICAgICAgdmFyIGhhc2ggPSAxNwogICAgICAgIGZvciAoeSBpbiAwIHVudGlsIHByb2JlLmhlaWdodCkgewogICAgICAgICAgICBmb3IgKHggaW4gMCB1bnRpbCBwcm9iZS53aWR0aCkgewogICAgICAgICAgICAgICAgaGFzaCA9IGhhc2ggKiAzMSArIHByb2JlLmdldFBpeGVsKHgsIHkpCiAgICAgICAgICAgIH0KICAgICAgICB9CiAgICAgICAgcHJvYmUucmVjeWNsZSgpCiAgICAgICAgcmV0dXJuIGhhc2gKICAgIH0KCiAgICBwcml2YXRlIGZ1biBjYXB0dXJlKHRhZzogU3RyaW5nKSB7CiAgICAgICAgdmFsIG91dERpciA9IEZpbGUoImJ1aWxkL3ByZXZpZXd4LXNob3RzIikuYXBwbHkgeyBta2RpcnMoKSB9CiAgICAgICAgdHJ5IHsKICAgICAgICAgICAgY2FwdHVyZU9yRmFpbCh0YWcsIG91dERpcikKICAgICAgICB9IGNhdGNoICh0OiBUaHJvd2FibGUpIHsKICAgICAgICAgICAgLy8gQSBjYXB0dXJlIHRoYXQgdGhyb3dzIGlzIGEgZGlhZ25vc3RpYywgbm90IGEgYnJva2VuIGJ1aWxkOiB3cml0ZSB0aGUgcmVhc29uIGludG8KICAgICAgICAgICAgLy8gdGhlIGFydGlmYWN0IGFuZCBjYXJyeSBvbiwgc28gb25lIGJhZCBzY3JlZW4gbmV2ZXIgY29zdHMgdGhlIG90aGVyIHRocmVlLCBhbmQgdGhlCiAgICAgICAgICAgIC8vIGNhcmQgc3RpbGwgc2hvd3MgdGhlIGV4Y2VwdGlvbiBpbnN0ZWFkIG9mICJ0aGVyZSB3ZXJlIGZhaWxpbmcgdGVzdHMiLgogICAgICAgICAgICB2YWwgd3JpdGVyID0gamF2YS5pby5TdHJpbmdXcml0ZXIoKQogICAgICAgICAgICB0LnByaW50U3RhY2tUcmFjZShqYXZhLmlvLlByaW50V3JpdGVyKHdyaXRlcikpCiAgICAgICAgICAgIEZpbGUob3V0RGlyLCAiVU5BVkFJTEFCTEUudHh0Iikud3JpdGVUZXh0KAogICAgICAgICAgICAgICAgIkNBUFRVUkVfRkFJTEVEICIgKyB0YWcgKyAiXG4iICsgd3JpdGVyLnRvU3RyaW5nKCkubGluZXMoKS50YWtlKDEyKS5qb2luVG9TdHJpbmcoIlxuIiksCiAgICAgICAgICAgICkKICAgICAgICB9CiAgICB9CgogICAgcHJpdmF0ZSBmdW4gY2FwdHVyZU9yRmFpbCh0YWc6IFN0cmluZywgb3V0RGlyOiBGaWxlKSB7CiAgICAgICAgdmFsIGNvbnRleHQgPSBBcHBsaWNhdGlvblByb3ZpZGVyLmdldEFwcGxpY2F0aW9uQ29udGV4dDxDb250ZXh0PigpCiAgICAgICAgdmFsIGxhdW5jaCA9IGNvbnRleHQucGFja2FnZU1hbmFnZXIuZ2V0TGF1bmNoSW50ZW50Rm9yUGFja2FnZShjb250ZXh0LnBhY2thZ2VOYW1lKQogICAgICAgIGlmIChsYXVuY2ggPT0gbnVsbCkgewogICAgICAgICAgICBGaWxlKG91dERpciwgIlVOQVZBSUxBQkxFLnR4dCIpLndyaXRlVGV4dCgiTk9fTEFVTkNIQUJMRV9BQ1RJVklUWSIpCiAgICAgICAgICAgIHJldHVybgogICAgICAgIH0KICAgICAgICB2YWwgbG9vcGVyID0gU2hhZG93cy5zaGFkb3dPZihMb29wZXIuZ2V0TWFpbkxvb3BlcigpKQogICAgICAgIEFjdGl2aXR5U2NlbmFyaW8ubGF1bmNoPEFjdGl2aXR5PihsYXVuY2gpLnVzZSB7IHNjZW5hcmlvIC0+CiAgICAgICAgICAgIC8vIFdhaXQgZm9yIHRoZSBzY3JlZW4gdG8gc3RvcCBjaGFuZ2luZyByYXRoZXIgdGhhbiBndWVzc2luZyBhIGRlbGF5OiB0aGUgYXBwJ3MKICAgICAgICAgICAgLy8gb3duIGRhdGEgbG9hZCBhbmQgaXRzIGVudHJ5IGFuaW1hdGlvbnMgYm90aCBzaG93IHVwIGFzIGNoYW5naW5nIGZyYW1lcy4KICAgICAgICAgICAgdmFsIGRlYWRsaW5lID0gU3lzdGVtLmN1cnJlbnRUaW1lTWlsbGlzKCkgKyBTRVRUTEVfVElNRU9VVF9NUwogICAgICAgICAgICB2YXIgcHJldmlvdXNTaWduYXR1cmUgPSAwCiAgICAgICAgICAgIHZhciBzdGFibGVTYW1wbGVzID0gMAogICAgICAgICAgICB3aGlsZSAoU3lzdGVtLmN1cnJlbnRUaW1lTWlsbGlzKCkgPCBkZWFkbGluZSkgewogICAgICAgICAgICAgICAgbG9vcGVyLmlkbGUoKQogICAgICAgICAgICAgICAgdmFyIHNpZ25hdHVyZSA9IDcKICAgICAgICAgICAgICAgIHNjZW5hcmlvLm9uQWN0aXZpdHkgeyBhY3Rpdml0eSAtPgogICAgICAgICAgICAgICAgICAgIHNpZ25hdHVyZSA9IHByb2JlU2lnbmF0dXJlKGFjdGl2aXR5KQogICAgICAgICAgICAgICAgfQogICAgICAgICAgICAgICAgaWYgKHNpZ25hdHVyZSA9PSBwcmV2aW91c1NpZ25hdHVyZSAmJiBzaWduYXR1cmUgIT0gNykgewogICAgICAgICAgICAgICAgICAgIHN0YWJsZVNhbXBsZXMrKwogICAgICAgICAgICAgICAgICAgIGlmIChzdGFibGVTYW1wbGVzID49IFNUQUJMRV9TQU1QTEVTKSBicmVhawogICAgICAgICAgICAgICAgfSBlbHNlIHsKICAgICAgICAgICAgICAgICAgICBzdGFibGVTYW1wbGVzID0gMAogICAgICAgICAgICAgICAgICAgIHByZXZpb3VzU2lnbmF0dXJlID0gc2lnbmF0dXJlCiAgICAgICAgICAgICAgICB9CiAgICAgICAgICAgICAgICBUaHJlYWQuc2xlZXAoNjApCiAgICAgICAgICAgIH0KICAgICAgICAgICAgbG9vcGVyLmlkbGUoKQogICAgICAgICAgICBzY2VuYXJpby5vbkFjdGl2aXR5IHsgYWN0aXZpdHkgLT4KICAgICAgICAgICAgICAgIHZhbCBkZWNvciA9IGFjdGl2aXR5LndpbmRvdy5kZWNvclZpZXcKICAgICAgICAgICAgICAgIC8vIFRoZSB3aW5kb3cgaXMgbm90IGFsd2F5cyBsYWlkIG91dCBhdCB0aGUgZGlzcGxheSBzaXplIHRoZSBxdWFsaWZpZXJzIHNldCwKICAgICAgICAgICAgICAgIC8vIHNvIGZvcmNlIG9uZSBwYXNzIGF0IHRoYXQgc2l6ZS4gT3RoZXJ3aXNlIHRoZSBjYXB0dXJlIGlzIGNyb3BwZWQuCiAgICAgICAgICAgICAgICB2YWwgbWV0cmljcyA9IGNvbnRleHQucmVzb3VyY2VzLmRpc3BsYXlNZXRyaWNzCiAgICAgICAgICAgICAgICB2YWwgd2lkdGggPSBtZXRyaWNzLndpZHRoUGl4ZWxzCiAgICAgICAgICAgICAgICB2YWwgaGVpZ2h0ID0gbWV0cmljcy5oZWlnaHRQaXhlbHMKICAgICAgICAgICAgICAgIGlmICh3aWR0aCA8PSAwIHx8IGhlaWdodCA8PSAwKSB7CiAgICAgICAgICAgICAgICAgICAgRmlsZShvdXREaXIsICJVTkFWQUlMQUJMRS50eHQiKS53cml0ZVRleHQoIkVNUFRZX1dJTkRPVyIpCiAgICAgICAgICAgICAgICAgICAgcmV0dXJuQG9uQWN0aXZpdHkKICAgICAgICAgICAgICAgIH0KICAgICAgICAgICAgICAgIGRlY29yLm1lYXN1cmUoCiAgICAgICAgICAgICAgICAgICAgVmlldy5NZWFzdXJlU3BlYy5tYWtlTWVhc3VyZVNwZWMod2lkdGgsIFZpZXcuTWVhc3VyZVNwZWMuRVhBQ1RMWSksCiAgICAgICAgICAgICAgICAgICAgVmlldy5NZWFzdXJlU3BlYy5tYWtlTWVhc3VyZVNwZWMoaGVpZ2h0LCBWaWV3Lk1lYXN1cmVTcGVjLkVYQUNUTFkpLAogICAgICAgICAgICAgICAgKQogICAgICAgICAgICAgICAgZGVjb3IubGF5b3V0KDAsIDAsIHdpZHRoLCBoZWlnaHQpCiAgICAgICAgICAgICAgICBsb29wZXIuaWRsZSgpCiAgICAgICAgICAgICAgICB2YWwgYml0bWFwID0gQml0bWFwLmNyZWF0ZUJpdG1hcCh3aWR0aCwgaGVpZ2h0LCBCaXRtYXAuQ29uZmlnLkFSR0JfODg4OCkKICAgICAgICAgICAgICAgIGRlY29yLmRyYXcoQ2FudmFzKGJpdG1hcCkpCiAgICAgICAgICAgICAgICBGaWxlKG91dERpciwgdGFnICsgIi5wbmciKS5vdXRwdXRTdHJlYW0oKS51c2UgeyBvdXQgLT4KICAgICAgICAgICAgICAgICAgICBiaXRtYXAuY29tcHJlc3MoQml0bWFwLkNvbXByZXNzRm9ybWF0LlBORywgMTAwLCBvdXQpCiAgICAgICAgICAgICAgICB9CiAgICAgICAgICAgIH0KICAgICAgICB9CiAgICB9Cn0K" | base64 -d > "${APP_MODULE}/src/test/java/previewx/PreviewXScreenCaptureTest.kt"
+          echo "Added a screenshot test at ${APP_MODULE}/src/test/java/previewx/PreviewXScreenCaptureTest.kt" >> "$ADJUSTMENTS"
           echo "aW1wb3J0IGdsb2IKaW1wb3J0IHhtbC5ldHJlZS5FbGVtZW50VHJlZSBhcyBFVAoKcm93cyA9IFtdCmZvciBwYXRoIGluIHNvcnRlZChnbG9iLmdsb2IoIioqL2J1aWxkL3Rlc3QtcmVzdWx0cy90ZXN0RGVidWdVbml0VGVzdC8qLnhtbCIsIHJlY3Vyc2l2ZT1UcnVlKSk6CiAgICB0cnk6CiAgICAgICAgcm9vdCA9IEVULnBhcnNlKHBhdGgpLmdldHJvb3QoKQogICAgZXhjZXB0IEV4Y2VwdGlvbjoKICAgICAgICBjb250aW51ZQogICAgZm9yIGNhc2UgaW4gcm9vdC5pdGVyKCJ0ZXN0Y2FzZSIpOgogICAgICAgIG5vZGUgPSBOb25lCiAgICAgICAgZm9yIGtpbmQgaW4gKCJmYWlsdXJlIiwgImVycm9yIik6CiAgICAgICAgICAgIG5vZGUgPSBjYXNlLmZpbmQoa2luZCkKICAgICAgICAgICAgaWYgbm9kZSBpcyBub3QgTm9uZToKICAgICAgICAgICAgICAgIGJyZWFrCiAgICAgICAgaWYgbm9kZSBpcyBOb25lOgogICAgICAgICAgICBjb250aW51ZQogICAgICAgIG5hbWUgPSAoY2FzZS5nZXQoImNsYXNzbmFtZSIpIG9yICIiKSArICIuIiArIChjYXNlLmdldCgibmFtZSIpIG9yICIiKQogICAgICAgIG1lc3NhZ2UgPSAobm9kZS5nZXQoIm1lc3NhZ2UiKSBvciAiIikuc3RyaXAoKS5zcGxpdGxpbmVzKCkKICAgICAgICByb3dzLmFwcGVuZChuYW1lICsgIjogIiArIChtZXNzYWdlWzBdLnN0cmlwKCkgaWYgbWVzc2FnZSBlbHNlICJmYWlsZWQiKSkKICAgICAgICBzdGFjayA9IChub2RlLnRleHQgb3IgIiIpLnN0cmlwKCkuc3BsaXRsaW5lcygpCiAgICAgICAgZm9yIGxpbmUgaW4gc3RhY2tbOjEwXToKICAgICAgICAgICAgcm93cy5hcHBlbmQoIiAgICAiICsgbGluZS5zdHJpcCgpKQogICAgICAgIGlmIGxlbihyb3dzKSA+IDQwOgogICAgICAgICAgICBicmVhawppZiBub3Qgcm93czoKICAgIHJvd3MuYXBwZW5kKCJUaGUgdGVzdCB0YXNrIGZhaWxlZCBidXQgd3JvdGUgbm8gZmFpbGluZyB0ZXN0IHJlc3VsdHMuIikKcHJpbnQoIlxuIi5qb2luKHJvd3NbOjQwXSkpCg==" | base64 -d > previewx-test-report.py"
           wc -l "${APP_MODULE}/src/test/java/previewx/PreviewXScreenCaptureTest.kt"
 
@@ -141,6 +162,19 @@ jobs:
           if [[ ! -f "./gradlew" ]]; then
             GRADLE_CMD="gradle"
           fi
+          # Robolectric fetches its Android runtime jar at test time. A half-populated cache
+          # makes it fail with "Path is not a file: ...android-all-instrumented-...jar" for
+          # every test at once, which looks exactly like a broken project. Clear those entries.
+          ROBO_DEPS="$HOME/.m2/repository/org/robolectric/android-all-instrumented"
+          if [[ -d "$ROBO_DEPS" ]]; then
+            for entry in "$ROBO_DEPS"/*; do
+              if [[ -d "$entry" ]] && ! find "$entry" -name "*.jar" -size +1M | grep -q .; then
+                echo "Dropping incomplete Robolectric runtime cache: $entry"
+                rm -rf "$entry"
+              fi
+            done
+          fi
+
           set +e
           # --no-build-cache is load-bearing: setup-gradle restores a build cache across runs,
           # and a cached test task never writes the PNGs, so the render "succeeds" with no screens.
@@ -178,6 +212,10 @@ jobs:
             fi
             if [[ -z "$CAUSE" ]]; then
               CAUSE=$(tail -n 5 previewx-render.log 2>/dev/null || true)
+            fi
+            ROBO=$(grep -m1 -E "Path is not a file: .*android-all|Failed to fetch|Could not resolve .*robolectric|android-all-instrumented" previewx-render.log 2>/dev/null || true)
+            if [[ -n "$ROBO" ]]; then
+              CAUSE="Robolectric could not obtain its Android runtime jar: $ROBO"
             fi
             # When the capture itself wrote a reason, that reason beats everything the build said.
             if [[ -f previewx-shots/UNAVAILABLE.txt ]]; then
@@ -220,6 +258,7 @@ jobs:
           name: previewx-shots-${{ inputs.build_tag }}
           path: |
             **/previewx-shots/*
+            previewx-adjustments.txt
             **/previewx-render.log
             **/build/reports/tests/testDebugUnitTest/**
             **/build/test-results/testDebugUnitTest/**
