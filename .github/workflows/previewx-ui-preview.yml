@@ -141,7 +141,9 @@ jobs:
             GRADLE_CMD="gradle"
           fi
           set +e
-          $GRADLE_CMD :${APP_MODULE}:testDebugUnitTest --tests "previewx.PreviewXScreenCaptureTest" --stacktrace --no-daemon > previewx-render.log 2>&1
+          # --no-build-cache is load-bearing: setup-gradle restores a build cache across runs,
+          # and a cached test task never writes the PNGs, so the render "succeeds" with no screens.
+          $GRADLE_CMD :${APP_MODULE}:testDebugUnitTest --tests "previewx.PreviewXScreenCaptureTest" --stacktrace --no-daemon --no-build-cache > previewx-render.log 2>&1
           EXIT_CODE=$?
           set -e
           tail -n 40 previewx-render.log || true
@@ -156,26 +158,38 @@ jobs:
           COUNT=$(find previewx-shots -name "*.png" | wc -l)
           echo "Rendered $COUNT screenshots (gradle exit $EXIT_CODE)"
           if [[ "$COUNT" -eq 0 ]]; then
+            # The cause is extracted here, inside the runner, and written to its own small
+            # artifact. The app reads that file; it never has to scrape the job log.
+            if [[ "$EXIT_CODE" -eq 0 ]]; then
+              CAUSE="Gradle reported success but produced no screenshots."
+            else
+              CAUSE=$(awk '/What went wrong:/{f=1;next} f&&/^[*] /{exit} f&&NF{print}' previewx-render.log | head -n 8 || true)
+            fi
+            if [[ -z "$CAUSE" ]]; then
+              CAUSE=$(grep -m1 -E "^e: file://|^e: |^error: |^Could not resolve|^Unresolved reference|^Execution failed for task" previewx-render.log || true)
+            fi
+            if [[ -z "$CAUSE" ]]; then
+              CAUSE=$(tail -n 5 previewx-render.log 2>/dev/null || true)
+            fi
+            {
+              echo "EXIT_CODE=$EXIT_CODE"
+              echo "FAILED_TASK=${APP_MODULE}:testDebugUnitTest"
+              echo "SCREENSHOTS=$COUNT"
+              echo "CAUSE_BEGIN"
+              printf '%s\n' "$CAUSE"
+              echo "CAUSE_END"
+            } > previewx-shots/cause.txt
             {
               echo "RENDER_FAILED (gradle exit $EXIT_CODE)"
-              # The cause, not the tail: Gradle's own "What went wrong" block, or the first
-              # Kotlin/Gradle error line. Written in Gradle's shape so the app can parse it.
-              CAUSE=$(awk '/What went wrong:/{f=1;next} f&&/^[*] /{exit} f&&NF{print}' previewx-render.log | head -n 8 || true)
-              if [[ -z "$CAUSE" ]]; then
-                CAUSE=$(grep -m1 -E "^e: file://|^e: |^error: |^Could not resolve|^Unresolved reference|^Execution failed for task" previewx-render.log || true)
-              fi
-              if [[ -n "$CAUSE" ]]; then
-                echo "FAILURE: Build failed with an exception."
-                echo "* What went wrong:"
-                printf '%s\n' "$CAUSE"
-              fi
+              printf '%s\n' "$CAUSE"
               echo "---- gradle output (last 40 lines) ----"
               tail -n 40 previewx-render.log 2>/dev/null || true
             } > previewx-shots/UNAVAILABLE.txt
+            echo "Rendered 0 screenshots; cause written to previewx-shots/cause.txt"
             exit 1
           fi
 
-      - name: Upload rendered screens
+      - name: Upload rendered screens and the cause
         if: always()
         uses: actions/upload-artifact@v4
         with:
