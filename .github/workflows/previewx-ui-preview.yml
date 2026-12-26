@@ -64,22 +64,59 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Inject the screenshot capture test
+      - name: Prepare the project for rendering
+        id: prepare
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
           cd "$PROJECT_ROOT"
-          APP_MODULE=$(grep -rl "com.android.application" --include="build.gradle" --include="build.gradle.kts" . | head -n 1 | xargs -r dirname)
-          if [[ -z "${APP_MODULE:-}" ]]; then
-            mkdir -p previewx-shots
+          mkdir -p previewx-shots
+
+          # Find the application module. Projects built with a version catalog use
+          # alias(libs.plugins.android.application), so match the plugin id suffix and
+          # fall back to a conventional app module. Never abort the job here: a miss is a
+          # reportable reason, not a crash.
+          APP_MODULE=""
+          CANDIDATE=$(grep -rlE "android[./]application|com\.android\.application" \
+            --include="build.gradle" --include="build.gradle.kts" . 2>/dev/null \
+            | grep -v "^\./build.gradle" | head -n 1 || true)
+          if [[ -n "$CANDIDATE" ]]; then
+            APP_MODULE=$(dirname "$CANDIDATE")
+          elif [[ -f app/build.gradle.kts || -f app/build.gradle ]]; then
+            APP_MODULE="app"
+          fi
+
+          if [[ -z "$APP_MODULE" ]]; then
             echo "NO_APP_MODULE" > previewx-shots/UNAVAILABLE.txt
+            echo "Could not find an Android application module in this project."
+            echo "APP_MODULE=" >> "$GITHUB_ENV"
             exit 0
           fi
+          echo "Using module $APP_MODULE"
           echo "APP_MODULE=$APP_MODULE" >> "$GITHUB_ENV"
-          mkdir -p "$APP_MODULE/src/test/java/previewx"
-          # The capture test travels base64-encoded so this workflow file stays valid YAML
-          # whatever the test source contains.
-          echo "cGFja2FnZSBwcmV2aWV3eAoKaW1wb3J0IGFuZHJvaWQuYXBwLkFjdGl2aXR5CmltcG9ydCBhbmRyb2lkLmNvbnRlbnQuQ29udGV4dAppbXBvcnQgYW5kcm9pZC5ncmFwaGljcy5CaXRtYXAKaW1wb3J0IGFuZHJvaWQuZ3JhcGhpY3MuQ2FudmFzCmltcG9ydCBhbmRyb2lkLm9zLkxvb3BlcgppbXBvcnQgYW5kcm9pZHgudGVzdC5jb3JlLmFwcC5BY3Rpdml0eVNjZW5hcmlvCmltcG9ydCBhbmRyb2lkeC50ZXN0LmNvcmUuYXBwLkFwcGxpY2F0aW9uUHJvdmlkZXIKaW1wb3J0IG9yZy5qdW5pdC5UZXN0CmltcG9ydCBvcmcuanVuaXQucnVubmVyLlJ1bldpdGgKaW1wb3J0IG9yZy5yb2JvbGVjdHJpYy5Sb2JvbGVjdHJpY1Rlc3RSdW5uZXIKaW1wb3J0IG9yZy5yb2JvbGVjdHJpYy5TaGFkb3dzCmltcG9ydCBvcmcucm9ib2xlY3RyaWMuYW5ub3RhdGlvbi5Db25maWcKaW1wb3J0IG9yZy5yb2JvbGVjdHJpYy5hbm5vdGF0aW9uLkdyYXBoaWNzTW9kZQppbXBvcnQgamF2YS5pby5GaWxlCgovKioKICogR2VuZXJhdGVkIGJ5IFByZXZpZXdYLiBSZW5kZXJzIHRoZSBhcHAncyBvd24gbGF1bmNoIHNjcmVlbiBhdCBwaG9uZSBhbmQgdGFibGV0IHNpemVzIGluCiAqIGxpZ2h0IGFuZCBkYXJrLCB1c2luZyB0aGUgcHJvamVjdCdzIHJlYWwgdGhlbWUsIGFuZCB3cml0ZXMgUE5HcyB0byBidWlsZC9wcmV2aWV3eC1zaG90cy4KICogSXQgbmV2ZXIgbW9kaWZpZXMgdGhlIHByb2plY3QncyBzb3VyY2Ugb3IgcmVzb3VyY2VzLgogKi8KQFJ1bldpdGgoUm9ib2xlY3RyaWNUZXN0UnVubmVyOjpjbGFzcykKQEdyYXBoaWNzTW9kZShHcmFwaGljc01vZGUuTW9kZS5OQVRJVkUpCmNsYXNzIFByZXZpZXdYU2NyZWVuQ2FwdHVyZVRlc3QgewoKICAgIEBUZXN0CiAgICBAQ29uZmlnKHF1YWxpZmllcnMgPSAidzQxMWRwLWg4OTFkcC14eGhkcGkiKQogICAgZnVuIGxpZ2h0UGhvbmUoKSA9IGNhcHR1cmUoImxpZ2h0X3Bob25lIikKCiAgICBAVGVzdAogICAgQENvbmZpZyhxdWFsaWZpZXJzID0gInc0MTFkcC1oODkxZHAtbmlnaHQteHhoZHBpIikKICAgIGZ1biBkYXJrUGhvbmUoKSA9IGNhcHR1cmUoImRhcmtfcGhvbmUiKQoKICAgIEBUZXN0CiAgICBAQ29uZmlnKHF1YWxpZmllcnMgPSAidzgwMGRwLWgxMjgwZHAteGhkcGkiKQogICAgZnVuIGxpZ2h0VGFibGV0KCkgPSBjYXB0dXJlKCJsaWdodF90YWJsZXQiKQoKICAgIEBUZXN0CiAgICBAQ29uZmlnKHF1YWxpZmllcnMgPSAidzgwMGRwLWgxMjgwZHAtbmlnaHQteGhkcGkiKQogICAgZnVuIGRhcmtUYWJsZXQoKSA9IGNhcHR1cmUoImRhcmtfdGFibGV0IikKCiAgICBwcml2YXRlIGZ1biBjYXB0dXJlKHRhZzogU3RyaW5nKSB7CiAgICAgICAgdmFsIGNvbnRleHQgPSBBcHBsaWNhdGlvblByb3ZpZGVyLmdldEFwcGxpY2F0aW9uQ29udGV4dDxDb250ZXh0PigpCiAgICAgICAgdmFsIG91dERpciA9IEZpbGUoImJ1aWxkL3ByZXZpZXd4LXNob3RzIikuYXBwbHkgeyBta2RpcnMoKSB9CiAgICAgICAgdmFsIGxhdW5jaCA9IGNvbnRleHQucGFja2FnZU1hbmFnZXIuZ2V0TGF1bmNoSW50ZW50Rm9yUGFja2FnZShjb250ZXh0LnBhY2thZ2VOYW1lKQogICAgICAgIGlmIChsYXVuY2ggPT0gbnVsbCkgewogICAgICAgICAgICBGaWxlKG91dERpciwgIlVOQVZBSUxBQkxFLnR4dCIpLndyaXRlVGV4dCgiTk9fTEFVTkNIQUJMRV9BQ1RJVklUWSIpCiAgICAgICAgICAgIHJldHVybgogICAgICAgIH0KICAgICAgICB2YWwgbG9vcGVyID0gU2hhZG93cy5zaGFkb3dPZihMb29wZXIuZ2V0TWFpbkxvb3BlcigpKQogICAgICAgIEFjdGl2aXR5U2NlbmFyaW8ubGF1bmNoPEFjdGl2aXR5PihsYXVuY2gpLnVzZSB7IHNjZW5hcmlvIC0+CiAgICAgICAgICAgIHJlcGVhdCg2KSB7CiAgICAgICAgICAgICAgICBsb29wZXIuaWRsZSgpCiAgICAgICAgICAgICAgICBUaHJlYWQuc2xlZXAoMzApCiAgICAgICAgICAgIH0KICAgICAgICAgICAgc2NlbmFyaW8ub25BY3Rpdml0eSB7IGFjdGl2aXR5IC0+CiAgICAgICAgICAgICAgICB2YWwgZGVjb3IgPSBhY3Rpdml0eS53aW5kb3cuZGVjb3JWaWV3CiAgICAgICAgICAgICAgICBpZiAoZGVjb3Iud2lkdGggPD0gMCB8fCBkZWNvci5oZWlnaHQgPD0gMCkgewogICAgICAgICAgICAgICAgICAgIEZpbGUob3V0RGlyLCAiVU5BVkFJTEFCTEUudHh0Iikud3JpdGVUZXh0KCJFTVBUWV9XSU5ET1ciKQogICAgICAgICAgICAgICAgICAgIHJldHVybkBvbkFjdGl2aXR5CiAgICAgICAgICAgICAgICB9CiAgICAgICAgICAgICAgICB2YWwgYml0bWFwID0gQml0bWFwLmNyZWF0ZUJpdG1hcChkZWNvci53aWR0aCwgZGVjb3IuaGVpZ2h0LCBCaXRtYXAuQ29uZmlnLkFSR0JfODg4OCkKICAgICAgICAgICAgICAgIGRlY29yLmRyYXcoQ2FudmFzKGJpdG1hcCkpCiAgICAgICAgICAgICAgICBGaWxlKG91dERpciwgdGFnICsgIi5wbmciKS5vdXRwdXRTdHJlYW0oKS51c2UgeyBvdXQgLT4KICAgICAgICAgICAgICAgICAgICBiaXRtYXAuY29tcHJlc3MoQml0bWFwLkNvbXByZXNzRm9ybWF0LlBORywgMTAwLCBvdXQpCiAgICAgICAgICAgICAgICB9CiAgICAgICAgICAgIH0KICAgICAgICB9CiAgICB9Cn0K" | base64 -d > "${APP_MODULE}/src/test/java/previewx/PreviewXScreenCaptureTest.kt"
+
+          BUILD_FILE="$APP_MODULE/build.gradle.kts"
+          GROOVY_FILE="$APP_MODULE/build.gradle"
+          if [[ ! -f "$BUILD_FILE" && -f "$GROOVY_FILE" ]]; then
+            BUILD_FILE="$GROOVY_FILE"
+          fi
+
+          # Robolectric and the Android test core are what the renderer needs. Add only what
+          # is missing, and only in this throwaway checkout.
+          NEEDS_TEST_DEPS=0
+          grep -q "robolectric" "$BUILD_FILE" 2>/dev/null || NEEDS_TEST_DEPS=1
+          grep -q "androidx.test:core" "$BUILD_FILE" 2>/dev/null || grep -q "libs.androidx.core" "$BUILD_FILE" 2>/dev/null || NEEDS_TEST_DEPS=1
+          if [[ "$NEEDS_TEST_DEPS" -eq 1 ]]; then
+            if [[ "$BUILD_FILE" == *.kts ]]; then
+              printf '\\n// Added by PreviewX for screenshot rendering\\ndependencies {\\n    testImplementation("org.robolectric:robolectric:4.16.1")\\n    testImplementation("androidx.test:core:1.6.1")\\n    testImplementation("junit:junit:4.13.2")\\n}\\n' >> "$BUILD_FILE"
+            else
+              printf '\\n// Added by PreviewX for screenshot rendering\\ndependencies {\\n    testImplementation "org.robolectric:robolectric:4.16.1"\\n    testImplementation "androidx.test:core:1.6.1"\\n    testImplementation "junit:junit:4.13.2"\\n}\\n' >> "$BUILD_FILE"
+            fi
+          fi
+          grep -q "includeAndroidResources" "$BUILD_FILE" 2>/dev/null || printf '\\n// Added by PreviewX: Robolectric needs merged resources\\nandroid { testOptions { unitTests.isIncludeAndroidResources = true } }\\n' >> "$BUILD_FILE"
+
+          mkdir -p "${APP_MODULE}/src/test/java/previewx"
+          echo "cGFja2FnZSBwcmV2aWV3eAoKaW1wb3J0IGFuZHJvaWQuYXBwLkFjdGl2aXR5CmltcG9ydCBhbmRyb2lkLmNvbnRlbnQuQ29udGV4dAppbXBvcnQgYW5kcm9pZC5ncmFwaGljcy5CaXRtYXAKaW1wb3J0IGFuZHJvaWQuZ3JhcGhpY3MuQ2FudmFzCmltcG9ydCBhbmRyb2lkLm9zLkxvb3BlcgppbXBvcnQgYW5kcm9pZHgudGVzdC5jb3JlLmFwcC5BY3Rpdml0eVNjZW5hcmlvCmltcG9ydCBhbmRyb2lkeC50ZXN0LmNvcmUuYXBwLkFwcGxpY2F0aW9uUHJvdmlkZXIKaW1wb3J0IG9yZy5qdW5pdC5UZXN0CmltcG9ydCBvcmcuanVuaXQucnVubmVyLlJ1bldpdGgKaW1wb3J0IG9yZy5yb2JvbGVjdHJpYy5Sb2JvbGVjdHJpY1Rlc3RSdW5uZXIKaW1wb3J0IG9yZy5yb2JvbGVjdHJpYy5TaGFkb3dzCmltcG9ydCBvcmcucm9ib2xlY3RyaWMuYW5ub3RhdGlvbi5Db25maWcKaW1wb3J0IG9yZy5yb2JvbGVjdHJpYy5hbm5vdGF0aW9uLkdyYXBoaWNzTW9kZQppbXBvcnQgamF2YS5pby5GaWxlCgovKioKICogR2VuZXJhdGVkIGJ5IFByZXZpZXdYLiBSZW5kZXJzIHRoZSBhcHAncyBvd24gbGF1bmNoIHNjcmVlbiBhdCBwaG9uZSBhbmQgdGFibGV0IHNpemVzIGluCiAqIGxpZ2h0IGFuZCBkYXJrLCB1c2luZyB0aGUgcHJvamVjdCdzIHJlYWwgdGhlbWUsIGFuZCB3cml0ZXMgUE5HcyB0byBidWlsZC9wcmV2aWV3eC1zaG90cy4KICogSXQgbmV2ZXIgbW9kaWZpZXMgdGhlIHByb2plY3QncyBzb3VyY2Ugb3IgcmVzb3VyY2VzLgogKi8KQFJ1bldpdGgoUm9ib2xlY3RyaWNUZXN0UnVubmVyOjpjbGFzcykKQEdyYXBoaWNzTW9kZShHcmFwaGljc01vZGUuTW9kZS5OQVRJVkUpCmNsYXNzIFByZXZpZXdYU2NyZWVuQ2FwdHVyZVRlc3QgewoKICAgIEBUZXN0CiAgICBAQ29uZmlnKHNkayA9IFszNF0sIHF1YWxpZmllcnMgPSAidzQxMWRwLWg4OTFkcC14eGhkcGkiKQogICAgZnVuIGxpZ2h0UGhvbmUoKSA9IGNhcHR1cmUoImxpZ2h0X3Bob25lIikKCiAgICBAVGVzdAogICAgQENvbmZpZyhzZGsgPSBbMzRdLCBxdWFsaWZpZXJzID0gInc0MTFkcC1oODkxZHAtbmlnaHQteHhoZHBpIikKICAgIGZ1biBkYXJrUGhvbmUoKSA9IGNhcHR1cmUoImRhcmtfcGhvbmUiKQoKICAgIEBUZXN0CiAgICBAQ29uZmlnKHNkayA9IFszNF0sIHF1YWxpZmllcnMgPSAidzgwMGRwLWgxMjgwZHAteGhkcGkiKQogICAgZnVuIGxpZ2h0VGFibGV0KCkgPSBjYXB0dXJlKCJsaWdodF90YWJsZXQiKQoKICAgIEBUZXN0CiAgICBAQ29uZmlnKHNkayA9IFszNF0sIHF1YWxpZmllcnMgPSAidzgwMGRwLWgxMjgwZHAtbmlnaHQteGhkcGkiKQogICAgZnVuIGRhcmtUYWJsZXQoKSA9IGNhcHR1cmUoImRhcmtfdGFibGV0IikKCiAgICBwcml2YXRlIGZ1biBjYXB0dXJlKHRhZzogU3RyaW5nKSB7CiAgICAgICAgdmFsIGNvbnRleHQgPSBBcHBsaWNhdGlvblByb3ZpZGVyLmdldEFwcGxpY2F0aW9uQ29udGV4dDxDb250ZXh0PigpCiAgICAgICAgdmFsIG91dERpciA9IEZpbGUoImJ1aWxkL3ByZXZpZXd4LXNob3RzIikuYXBwbHkgeyBta2RpcnMoKSB9CiAgICAgICAgdmFsIGxhdW5jaCA9IGNvbnRleHQucGFja2FnZU1hbmFnZXIuZ2V0TGF1bmNoSW50ZW50Rm9yUGFja2FnZShjb250ZXh0LnBhY2thZ2VOYW1lKQogICAgICAgIGlmIChsYXVuY2ggPT0gbnVsbCkgewogICAgICAgICAgICBGaWxlKG91dERpciwgIlVOQVZBSUxBQkxFLnR4dCIpLndyaXRlVGV4dCgiTk9fTEFVTkNIQUJMRV9BQ1RJVklUWSIpCiAgICAgICAgICAgIHJldHVybgogICAgICAgIH0KICAgICAgICB2YWwgbG9vcGVyID0gU2hhZG93cy5zaGFkb3dPZihMb29wZXIuZ2V0TWFpbkxvb3BlcigpKQogICAgICAgIEFjdGl2aXR5U2NlbmFyaW8ubGF1bmNoPEFjdGl2aXR5PihsYXVuY2gpLnVzZSB7IHNjZW5hcmlvIC0+CiAgICAgICAgICAgIHJlcGVhdCg2KSB7CiAgICAgICAgICAgICAgICBsb29wZXIuaWRsZSgpCiAgICAgICAgICAgICAgICBUaHJlYWQuc2xlZXAoMzApCiAgICAgICAgICAgIH0KICAgICAgICAgICAgc2NlbmFyaW8ub25BY3Rpdml0eSB7IGFjdGl2aXR5IC0+CiAgICAgICAgICAgICAgICB2YWwgZGVjb3IgPSBhY3Rpdml0eS53aW5kb3cuZGVjb3JWaWV3CiAgICAgICAgICAgICAgICBpZiAoZGVjb3Iud2lkdGggPD0gMCB8fCBkZWNvci5oZWlnaHQgPD0gMCkgewogICAgICAgICAgICAgICAgICAgIEZpbGUob3V0RGlyLCAiVU5BVkFJTEFCTEUudHh0Iikud3JpdGVUZXh0KCJFTVBUWV9XSU5ET1ciKQogICAgICAgICAgICAgICAgICAgIHJldHVybkBvbkFjdGl2aXR5CiAgICAgICAgICAgICAgICB9CiAgICAgICAgICAgICAgICB2YWwgYml0bWFwID0gQml0bWFwLmNyZWF0ZUJpdG1hcChkZWNvci53aWR0aCwgZGVjb3IuaGVpZ2h0LCBCaXRtYXAuQ29uZmlnLkFSR0JfODg4OCkKICAgICAgICAgICAgICAgIGRlY29yLmRyYXcoQ2FudmFzKGJpdG1hcCkpCiAgICAgICAgICAgICAgICBGaWxlKG91dERpciwgdGFnICsgIi5wbmciKS5vdXRwdXRTdHJlYW0oKS51c2UgeyBvdXQgLT4KICAgICAgICAgICAgICAgICAgICBiaXRtYXAuY29tcHJlc3MoQml0bWFwLkNvbXByZXNzRm9ybWF0LlBORywgMTAwLCBvdXQpCiAgICAgICAgICAgICAgICB9CiAgICAgICAgICAgIH0KICAgICAgICB9CiAgICB9Cn0K" | base64 -d > "${APP_MODULE}/src/test/java/previewx/PreviewXScreenCaptureTest.kt"
           wc -l "${APP_MODULE}/src/test/java/previewx/PreviewXScreenCaptureTest.kt"
 
       - name: Render screens
@@ -89,7 +126,9 @@ jobs:
         run: |
           set -uo pipefail
           cd "$PROJECT_ROOT"
+          mkdir -p previewx-shots
           if [[ -z "${APP_MODULE:-}" ]]; then
+            echo "Skipped: no Android application module."
             exit 0
           fi
           chmod +x ./gradlew 2>/dev/null || true
@@ -97,24 +136,28 @@ jobs:
           if [[ ! -f "./gradlew" ]]; then
             GRADLE_CMD="gradle"
           fi
-          $GRADLE_CMD testDebugUnitTest --tests "previewx.PreviewXScreenCaptureTest" --stacktrace --no-daemon 2>&1 | tee previewx-render.log
-          EXIT_CODE=${PIPESTATUS[0]}
-          mkdir -p previewx-shots
+          set +e
+          $GRADLE_CMD :${APP_MODULE}:testDebugUnitTest --tests "previewx.PreviewXScreenCaptureTest" --stacktrace --no-daemon > previewx-render.log 2>&1
+          EXIT_CODE=$?
+          set -e
+          tail -n 40 previewx-render.log || true
           find . -path "*/build/previewx-shots/*.png" -exec cp {} previewx-shots/ \; || true
-          if [[ ! -f previewx-shots/UNAVAILABLE.txt ]]; then
-            FOUND=$(find . -path "*/build/previewx-shots/UNAVAILABLE.txt" | head -n 1 || true)
-            if [[ -n "$FOUND" ]]; then
-              cp "$FOUND" previewx-shots/UNAVAILABLE.txt
-            fi
+          if [[ -f previewx-shots/UNAVAILABLE.txt ]]; then
+            rm -f previewx-shots/UNAVAILABLE.txt
+          fi
+          FOUND=$(find . -path "*/build/previewx-shots/UNAVAILABLE.txt" | head -n 1 || true)
+          if [[ -n "$FOUND" ]]; then
+            cp "$FOUND" previewx-shots/UNAVAILABLE.txt
           fi
           COUNT=$(find previewx-shots -name "*.png" | wc -l)
           echo "Rendered $COUNT screenshots (gradle exit $EXIT_CODE)"
           if [[ "$COUNT" -eq 0 ]]; then
             {
-              echo "RENDER_FAILED"
-              echo "---- gradle output (tail) ----"
-              tail -n 60 previewx-render.log 2>/dev/null || true
+              echo "RENDER_FAILED (gradle exit $EXIT_CODE)"
+              echo "---- gradle output (last 40 lines) ----"
+              tail -n 40 previewx-render.log 2>/dev/null || true
             } > previewx-shots/UNAVAILABLE.txt
+            exit 1
           fi
 
       - name: Upload rendered screens
