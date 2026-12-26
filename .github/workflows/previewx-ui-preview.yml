@@ -86,6 +86,11 @@ jobs:
             APP_MODULE="app"
           fi
 
+          # grep -r prints paths like ./app/build.gradle.kts, so dirname gives ./app. Gradle
+          # task paths must be plain ("app"), otherwise every task lookup fails.
+          APP_MODULE="${APP_MODULE#./}"
+          APP_MODULE="${APP_MODULE%/}"
+
           if [[ -z "$APP_MODULE" ]]; then
             echo "NO_APP_MODULE" > previewx-shots/UNAVAILABLE.txt
             echo "Could not find an Android application module in this project."
